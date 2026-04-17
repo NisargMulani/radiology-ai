@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+env/
+
+# Environment
+.env
+
+# Model weights (place your pickle here - do not commit)
+model/*.pkl
+model/*.h5
+model/*.pt
+
+# Uploads temp
+uploads/
+
+# IDE
+.idea/
+.vscode/
+*.swp
