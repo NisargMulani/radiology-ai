@@ -59,12 +59,12 @@ export default function ReportModal({ report, onClose, onDownload }: Props) {
           {/* Metadata */}
           <div className="report-meta-grid" style={{ marginBottom: 20 }}>
             {[
-              { label: 'File Name', value: report.filename },
-              { label: 'File Size', value: report.file_size },
+              { label: 'File Name',  value: report.filename },
+              { label: 'File Size',  value: report.file_size },
               { label: 'Upload Date', value: formatDate(report.upload_date) },
               { label: 'Processing', value: `${report.processing_time_ms} ms` },
-              { label: 'Model', value: report.model_predicted, full: true },
-              { label: 'Status', value: report.status.toUpperCase() },
+              { label: 'Model',      value: report.model_predicted, full: true },
+              { label: 'Status',     value: report.status.toUpperCase() },
             ].map((m, i) => (
               <div key={i} className="report-meta-item" style={m.full ? { gridColumn: '1/-1' } : {}}>
                 <div className="report-meta-label">{m.label}</div>
@@ -73,9 +73,38 @@ export default function ReportModal({ report, onClose, onDownload }: Props) {
             ))}
           </div>
 
+          {/* Engine badge */}
+          {report.engine_used && (
+            <div style={{ marginBottom: 16 }}>
+              <span className={`badge ${
+                report.engine_used === 'GIT-large + LoRA' ? 'badge-green' : 'badge-yellow'
+              }`}>
+                {report.engine_used === 'GIT-large + LoRA' ? '🤖 GIT-large + LoRA' : '⚠️ Demo Mode'}
+              </span>
+            </div>
+          )}
+
+          {/* Raw model output */}
+          {report.generated_report && (
+            <div style={{ marginBottom: 20 }}>
+              <div className="report-panel-title">🧠 Model Generated Report</div>
+              <div className="ai-summary-box" style={{
+                fontFamily: 'monospace',
+                fontSize: '0.82rem',
+                lineHeight: 1.7,
+                whiteSpace: 'pre-wrap',
+                background: 'var(--gray-50)',
+                borderLeft: '3px solid var(--green-400)',
+                paddingLeft: 14,
+              }}>
+                {report.generated_report}
+              </div>
+            </div>
+          )}
+
           {/* AI Summary */}
           <div style={{ marginBottom: 20 }}>
-            <div className="report-panel-title">AI Summary</div>
+            <div className="report-panel-title">📋 AI Summary</div>
             <div className="ai-summary-box">{report.ai_summary}</div>
           </div>
 

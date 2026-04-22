@@ -41,8 +41,8 @@ const FEATURES = [
 
 const WORKFLOW = [
   { icon: '📤', title: 'Upload X-Ray',  desc: 'Drag & drop or browse your chest X-ray image (JPEG / PNG)' },
-  { icon: '⚙️', title: 'AI Processing', desc: 'Pickle model runs preprocessing and forward pass inference' },
-  { icon: '📊', title: 'Review Report',  desc: 'View findings, confidence scores and AI-written summary' },
+  { icon: '⚙️', title: 'AI Processing', desc: 'GIT-large + LoRA model runs CLAHE preprocessing and beam-search inference' },
+  { icon: '📊', title: 'Review Report',  desc: 'View findings, confidence scores and AI-written radiology summary' },
   { icon: '⬇️', title: 'Download PDF',  desc: 'Export a formatted radiology report as a PDF document' },
 ];
 

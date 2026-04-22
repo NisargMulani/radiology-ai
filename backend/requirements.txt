@@ -1,6 +1,24 @@
-flask==3.0.3
-flask-cors==4.0.1
-pymongo==4.7.3
-Pillow==10.3.0
-numpy==1.26.4
-python-dotenv==1.0.1
+# RadiologyAI Backend — Python dependencies
+# pip install -r requirements.txt
+
+# Web server
+flask>=3.0.3
+flask-cors>=4.0.1
+
+# Database
+pymongo>=4.7.3
+
+# Image processing  (Pillow 11+ supports Python 3.13)
+Pillow>=10.4.0
+numpy>=1.26.4
+opencv-python>=4.9.0.80
+
+# Deep learning (GIT-large + LoRA)
+torch>=2.2.0
+transformers>=4.40.0
+peft>=0.11.0
+accelerate>=0.29.0
+
+# Utilities
+python-dotenv>=1.0.1
+datasets>=2.19.0

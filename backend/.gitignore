@@ -21,3 +21,8 @@ uploads/
 .idea/
 .vscode/
 *.swp
+
+.env
+.env.example
+
+git_base/

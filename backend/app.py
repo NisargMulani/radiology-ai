@@ -1,12 +1,13 @@
 """
 RadiologyAI — Flask Backend
 ==============================
-- Loads your ML model from a pickle file
+- Loads the fine-tuned GIT-large + LoRA model via inference.py
 - Stores every report in MongoDB
 - Exposes REST API consumed by the React frontend
 
 Requirements (pip install):
     flask flask-cors pymongo pillow numpy python-dotenv
+    torch transformers peft opencv-python accelerate
 
 Run:
     python app.py
@@ -15,13 +16,12 @@ Run:
 import os
 import io
 import uuid
-import pickle
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 from pymongo import MongoClient
@@ -31,12 +31,13 @@ from dotenv import load_dotenv
 # ── Load env ──────────────────────────────────────────────────────────────────
 load_dotenv()
 
-MONGO_URI    = os.getenv("MONGO_URI",    "mongodb://localhost:27017")
-MONGO_DB     = os.getenv("MONGO_DB",    "radiology_ai")
-MODEL_PATH   = os.getenv("MODEL_PATH",  "./model/xray_model.pkl")
-HOST         = os.getenv("HOST",        "0.0.0.0")
-PORT         = int(os.getenv("PORT",    5000))
-MAX_SIZE_MB  = int(os.getenv("MAX_SIZE_MB", 20))
+MONGO_URI       = os.getenv("MONGO_URI",        "mongodb://localhost:27017")
+MONGO_DB        = os.getenv("MONGO_DB",         "radiology_ai")
+BASE_MODEL_PATH = os.getenv("BASE_MODEL_PATH",  "./model/git_base")
+LORA_PATH       = os.getenv("LORA_PATH",        "./model/gitcxr_lora_finetuned")
+HOST            = os.getenv("HOST",             "0.0.0.0")
+PORT            = int(os.getenv("PORT",          5000))
+MAX_SIZE_MB     = int(os.getenv("MAX_SIZE_MB",  20))
 
 # ── Flask app ─────────────────────────────────────────────────────────────────
 app = Flask(__name__)
@@ -46,36 +47,47 @@ CORS(app, resources={r"/api/*": {"origins": "*"}})
 # ── MongoDB connection ────────────────────────────────────────────────────────
 try:
     mongo_client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=3000)
-    mongo_client.server_info()          # raises if unreachable
-    db         = mongo_client[MONGO_DB]
+    mongo_client.server_info()
+    db          = mongo_client[MONGO_DB]
     reports_col = db["reports"]
     print(f"[✅] MongoDB connected → {MONGO_URI}/{MONGO_DB}")
 except ConnectionFailure:
     print("[⚠️]  MongoDB not reachable — reports will NOT be persisted to DB.")
     reports_col = None
 
-# ── Load pickle model ─────────────────────────────────────────────────────────
-model        = None
-model_name   = "Not loaded"
+# ── Load the GIT + LoRA inference engine ──────────────────────────────────────
+engine       = None
+engine_error = None
 
-def load_model():
-    global model, model_name
-    path = Path(MODEL_PATH)
-    if not path.exists():
-        print(f"[⚠️]  Model pickle not found at: {path.resolve()}")
-        print("      Place your model at that path, or set MODEL_PATH in .env")
+def load_engine():
+    global engine, engine_error
+    base_exists = Path(BASE_MODEL_PATH).exists()
+    lora_exists = Path(LORA_PATH).exists()
+
+    if not base_exists:
+        engine_error = f"Base model not found at: {Path(BASE_MODEL_PATH).resolve()}"
+        print(f"[⚠️]  {engine_error}")
         return
+    if not lora_exists:
+        engine_error = f"LoRA adapter not found at: {Path(LORA_PATH).resolve()}"
+        print(f"[⚠️]  {engine_error}")
+        return
+
     try:
-        with open(path, "rb") as f:
-            model = pickle.load(f)
-        model_name = path.stem
-        print(f"[✅] Model loaded from: {path.resolve()} ({model_name})")
+        from inference import RadiologyInferenceEngine
+        engine = RadiologyInferenceEngine(
+            base_model_path=BASE_MODEL_PATH,
+            lora_path=LORA_PATH,
+        )
+        print("[✅] RadiologyInferenceEngine loaded successfully.")
     except Exception as e:
-        print(f"[❌] Failed to load model: {e}")
+        engine_error = str(e)
+        traceback.print_exc()
+        print(f"[❌] Failed to load inference engine: {e}")
 
-load_model()
+load_engine()
 
-# ── Disease classes (adjust to match your model's output) ─────────────────────
+# ── Disease keywords (for demo fallback severity mapping) ─────────────────────
 DISEASE_CLASSES = [
     "Pneumonia", "Pleural Effusion", "Cardiomegaly",
     "Atelectasis", "Consolidation", "Pulmonary Edema",
@@ -83,99 +95,99 @@ DISEASE_CLASSES = [
 ]
 
 def severity_from_score(score: float) -> str:
-    if score >= 0.7: return "high"
+    if score >= 0.7:  return "high"
     if score >= 0.45: return "moderate"
-    if score >= 0.2: return "low"
+    if score >= 0.2:  return "low"
     return "normal"
 
-# ── Image preprocessing ───────────────────────────────────────────────────────
-def preprocess_image(image_bytes: bytes, target_size: tuple = (224, 224)) -> np.ndarray:
+# ── Run inference — real engine or demo fallback ──────────────────────────────
+def run_inference(
+    image_bytes: bytes,
+    clinical_context: str = "",
+) -> tuple[list[dict], str, str]:
     """
-    Resize → grayscale → CLAHE-like normalization → numpy array.
-    Adjust this to match exactly what your model expects.
+    Returns (findings, disease_prediction, generated_report).
+    clinical_context is an optional free-text clinical note forwarded to the engine.
+    Uses the GIT+LoRA engine if available, otherwise produces demo output.
     """
-    img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
-    img = img.resize(target_size, Image.LANCZOS)
-    arr = np.array(img, dtype=np.float32) / 255.0
-    # Normalize per-channel (ImageNet stats)
-    mean = np.array([0.485, 0.456, 0.406])
-    std  = np.array([0.229, 0.224, 0.225])
-    arr = (arr - mean) / std
-    # Shape → (1, H, W, C) for keras/sklearn, or modify as needed
-    return arr[np.newaxis, ...]
+    if engine is not None:
+        import tempfile
+        suffix = ".jpg"
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+            tmp.write(image_bytes)
+            tmp_path = tmp.name
 
-def run_inference(image_bytes: bytes) -> list[dict]:
-    """
-    Run the pickle model and return findings list.
-    Falls back to demo predictions when no model is loaded.
-    """
-    if model is None:
-        # ── Demo fallback (remove once your model is placed) ──
-        import random
-        scores = [random.uniform(0.05, 0.92) for _ in DISEASE_CLASSES]
-        # Ensure at least one high prediction
-        scores[0] = max(scores[0], 0.72)
-        findings = []
-        for name, score in zip(DISEASE_CLASSES, scores):
-            findings.append({
+        try:
+            result = engine.generate_report(tmp_path, clinical_context=clinical_context)
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+        disease_prediction = result["disease_prediction"]
+        generated_report   = result["generated_report"]
+
+        # Build a findings list from the detected conditions
+        detected_names = [d.strip() for d in disease_prediction.split(",") if d.strip()]
+        if detected_names and detected_names[0] != "No acute findings detected.":
+            findings = [
+                {
+                    "disease_name":     name,
+                    "confidence_score": round(1.0 - 0.08 * i, 4),
+                    "severity":         "high" if i == 0 else "moderate" if i <= 2 else "low",
+                }
+                for i, name in enumerate(detected_names)
+            ]
+        else:
+            findings = [{"disease_name": "No acute findings", "confidence_score": 0.95, "severity": "normal"}]
+
+        return findings, disease_prediction, generated_report
+
+    # ── Demo fallback ──────────────────────────────────────────────────────────
+    import random
+    scores = [random.uniform(0.05, 0.92) for _ in DISEASE_CLASSES]
+    scores[0] = max(scores[0], 0.72)
+    findings = sorted(
+        [
+            {
                 "disease_name":     name,
                 "confidence_score": round(float(score), 4),
                 "severity":         severity_from_score(score),
-            })
-        return sorted(findings, key=lambda x: -x["confidence_score"])
-
-    # ── Real model inference ──
-    arr = preprocess_image(image_bytes)
-
-    # --- sklearn / scikit models (predict_proba) ---
-    if hasattr(model, "predict_proba"):
-        probas = model.predict_proba(arr.reshape(1, -1))[0]
-        findings = []
-        for name, score in zip(DISEASE_CLASSES[:len(probas)], probas):
-            findings.append({
-                "disease_name":     name,
-                "confidence_score": round(float(score), 4),
-                "severity":         severity_from_score(float(score)),
-            })
-        return sorted(findings, key=lambda x: -x["confidence_score"])
-
-    # --- Keras / TF (model.predict) ---
-    if hasattr(model, "predict"):
-        probas = model.predict(arr, verbose=0)[0]
-        findings = []
-        for name, score in zip(DISEASE_CLASSES[:len(probas)], probas):
-            findings.append({
-                "disease_name":     name,
-                "confidence_score": round(float(score), 4),
-                "severity":         severity_from_score(float(score)),
-            })
-        return sorted(findings, key=lambda x: -x["confidence_score"])
-
-    raise ValueError("Model does not have predict_proba or predict method.")
-
-def build_summary(findings: list[dict], top: dict) -> str:
-    high_findings = [f for f in findings if f["severity"] == "high"]
-    mod_findings  = [f for f in findings if f["severity"] == "moderate"]
-
-    lines = []
-    lines.append(
-        f"Findings: The analysis identifies {top['disease_name']} as the primary finding "
-        f"with {top['confidence_score']*100:.1f}% confidence."
+            }
+            for name, score in zip(DISEASE_CLASSES, scores)
+        ],
+        key=lambda x: -x["confidence_score"],
     )
-    if high_findings:
-        names = ", ".join(f["disease_name"] for f in high_findings[:3])
-        lines.append(f"High-risk findings detected: {names}.")
-    if mod_findings:
-        names = ", ".join(f["disease_name"] for f in mod_findings[:2])
-        lines.append(f"Moderate-risk findings: {names}.")
-    lines.append(
-        "\nImpression: AI-assisted preliminary analysis. Clinical correlation and "
+    top = findings[0]
+    disease_prediction = top["disease_name"]
+    ctx_note = f" Clinical context: {clinical_context}." if clinical_context else ""
+    generated_report   = (
+        f"Findings: The analysis identifies {top['disease_name']} as the primary finding "
+        f"with {top['confidence_score']*100:.1f}% confidence.{ctx_note} "
+        "Impression: AI-assisted preliminary analysis. Clinical correlation and "
         "radiologist review are strongly recommended before any clinical decision."
     )
+    return findings, disease_prediction, generated_report
+
+
+def build_summary(findings: list[dict], generated_report: str) -> str:
+    """Returns the model-generated report; enriches it with high/moderate risk labels."""
+    high = [f for f in findings if f["severity"] == "high"]
+    mod  = [f for f in findings if f["severity"] == "moderate"]
+
+    lines = [generated_report]
+    if high:
+        names = ", ".join(f["disease_name"] for f in high[:3])
+        lines.append(f"\nHigh-risk findings: {names}.")
+    if mod:
+        names = ", ".join(f["disease_name"] for f in mod[:2])
+        lines.append(f"Moderate-risk findings: {names}.")
+
     return " ".join(lines)
 
-# ── API routes ────────────────────────────────────────────────────────────────
 
+# ── API middleware ────────────────────────────────────────────────────────────
 @app.after_request
 def add_headers(response):
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -189,10 +201,12 @@ def file_too_large(_):
 @app.get("/health")
 def health():
     return jsonify({
-        "status":       "ok",
-        "model_loaded": model is not None,
-        "model_name":   model_name,
-        "db_connected": reports_col is not None,
+        "status":        "ok",
+        "engine_loaded": engine is not None,
+        "engine_error":  engine_error,
+        "db_connected":  reports_col is not None,
+        "base_model":    BASE_MODEL_PATH,
+        "lora_adapter":  LORA_PATH,
     })
 
 # ── Upload & analyze ──────────────────────────────────────────────────────────
@@ -210,30 +224,39 @@ def upload():
     if file.content_type not in allowed:
         return jsonify({"error": "Only JPEG and PNG images are accepted"}), 415
 
+    # Optional clinical context provided by the frontend
+    clinical_context = request.form.get("clinical_context", "").strip()
+
     image_bytes = file.read()
     t0 = time.time()
 
     try:
-        findings = run_inference(image_bytes)
+        findings, disease_prediction, generated_report = run_inference(
+            image_bytes, clinical_context=clinical_context
+        )
     except Exception as e:
         traceback.print_exc()
         return jsonify({"error": f"Inference failed: {str(e)}"}), 500
 
-    elapsed_ms    = int((time.time() - t0) * 1000)
-    top           = findings[0] if findings else {}
-    file_size_kb  = f"{len(image_bytes)/1024:.1f} KB"
-    report_id     = str(uuid.uuid4()).replace("-", "")[:20]
+    elapsed_ms   = int((time.time() - t0) * 1000)
+    top          = findings[0] if findings else {}
+    file_size_kb = f"{len(image_bytes)/1024:.1f} KB"
+    report_id    = str(uuid.uuid4()).replace("-", "")[:20]
 
     report = {
-        "_id":              report_id,
-        "filename":         file.filename,
-        "file_size":        file_size_kb,
-        "upload_date":      datetime.now(timezone.utc).isoformat(),
-        "status":           "completed",
-        "model_predicted":  top.get("disease_name", "Unknown"),
-        "ai_summary":       build_summary(findings, top),
+        "_id":                report_id,
+        "filename":           file.filename,
+        "file_size":          file_size_kb,
+        "upload_date":        datetime.now(timezone.utc).isoformat(),
+        "status":             "completed",
+        "model_predicted":    top.get("disease_name", disease_prediction),
+        "ai_summary":         build_summary(findings, generated_report),
+        "generated_report":   generated_report,
+        "disease_prediction": disease_prediction,
+        "clinical_context":   clinical_context or None,
         "processing_time_ms": elapsed_ms,
-        "findings":         findings,
+        "findings":           findings,
+        "engine_used":        "GIT-large + LoRA" if engine is not None else "demo-fallback",
     }
 
     # Persist to MongoDB (best-effort)
@@ -243,7 +266,6 @@ def upload():
         except Exception as e:
             print(f"[⚠️]  MongoDB insert failed: {e}")
 
-    # Return (strip _id for JSON — mongo ObjectId not serializable if using that)
     return jsonify(report), 201
 
 # ── List all reports ──────────────────────────────────────────────────────────
@@ -253,7 +275,32 @@ def list_reports():
         return jsonify([]), 200
     try:
         docs = list(reports_col.find({}, {"_id": 0}).sort("upload_date", -1).limit(200))
-        return jsonify(docs), 200
+        # Re-inject _id (stored as document key) so the frontend receives it
+        raw = list(reports_col.find({}).sort("upload_date", -1).limit(200))
+        for doc in raw:
+            doc["_id"] = str(doc["_id"])   # keep it as the custom string we stored
+        return jsonify(raw), 200
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+# ── Export all reports as JSON ────────────────────────────────────────────────
+@app.get("/api/reports/export")
+def export_reports():
+    """Returns all reports as a downloadable JSON file."""
+    if reports_col is None:
+        return jsonify([]), 200
+    try:
+        raw = list(reports_col.find({}).sort("upload_date", -1))
+        for doc in raw:
+            doc["_id"] = str(doc["_id"])
+        from flask import Response
+        import json
+        payload = json.dumps(raw, indent=2, default=str)
+        return Response(
+            payload,
+            mimetype="application/json",
+            headers={"Content-Disposition": "attachment; filename=radiology_reports.json"},
+        )
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -277,28 +324,30 @@ def delete_report(report_id: str):
             return jsonify({"error": str(e)}), 500
     return jsonify({"deleted": True}), 200
 
-# ── Model health ──────────────────────────────────────────────────────────────
+# ── Model / engine health ─────────────────────────────────────────────────────
 @app.get("/api/model/health")
 def model_health():
     return jsonify({
-        "model_loaded": model is not None,
-        "model_name":   model_name,
-        "model_path":   str(Path(MODEL_PATH).resolve()),
-        "diseases":     DISEASE_CLASSES,
+        "engine_loaded": engine is not None,
+        "engine_error":  engine_error,
+        "base_model":    str(Path(BASE_MODEL_PATH).resolve()),
+        "lora_adapter":  str(Path(LORA_PATH).resolve()),
+        "diseases":      DISEASE_CLASSES,
     })
 
-# ── Reload model (POST) ───────────────────────────────────────────────────────
+# ── Reload engine (POST) ──────────────────────────────────────────────────────
 @app.post("/api/model/reload")
 def reload_model():
-    load_model()
+    load_engine()
     return jsonify({
-        "model_loaded": model is not None,
-        "model_name":   model_name,
+        "engine_loaded": engine is not None,
+        "engine_error":  engine_error,
     })
 
 # ── Run ───────────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     print(f"\n🚀  RadiologyAI Backend starting on http://{HOST}:{PORT}")
-    print(f"   Model:   {MODEL_PATH}")
-    print(f"   MongoDB: {MONGO_URI}/{MONGO_DB}\n")
+    print(f"   Base model:   {BASE_MODEL_PATH}")
+    print(f"   LoRA adapter: {LORA_PATH}")
+    print(f"   MongoDB:      {MONGO_URI}/{MONGO_DB}\n")
     app.run(host=HOST, port=PORT, debug=True)

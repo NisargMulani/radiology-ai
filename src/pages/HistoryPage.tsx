@@ -1,10 +1,10 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useReports, reportStore } from '../store/reportStore';
 import type { Report } from '../store/reportStore';
 import { toastActions } from '../store/toastStore';
 import ReportModal from '../components/ReportModal';
 import { downloadReportPDF } from '../utils/pdfGenerator';
-import { deleteReport as apiDeleteReport } from '../api/reportApi';
+import { deleteReport as apiDeleteReport, fetchReports, exportReports } from '../api/reportApi';
 
 const ROWS_PER_PAGE = 8;
 
@@ -40,6 +40,27 @@ export default function HistoryPage() {
   const [page, setPage]         = useState(1);
   const [selected, setSelected] = useState<Report | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [syncing, setSyncing]   = useState(false);
+
+  // ── Sync from MongoDB on mount ────────────────────────────────────────────
+  useEffect(() => {
+    let cancelled = false;
+    async function syncFromBackend() {
+      setSyncing(true);
+      try {
+        const remote = await fetchReports();
+        if (!cancelled && remote.length > 0) {
+          reportStore.mergeFromBackend(remote);
+        }
+      } catch {
+        // Backend offline — silently skip, local data is still available
+      } finally {
+        if (!cancelled) setSyncing(false);
+      }
+    }
+    syncFromBackend();
+    return () => { cancelled = true; };
+  }, []);
 
   // ── Filter & search ──────────────────────────────────────────────────────
   const filtered = useMemo(() => {
@@ -87,10 +108,22 @@ export default function HistoryPage() {
     toastActions.success('PDF downloaded!');
   };
 
+  const handleClearAll = () => {
+    if (!confirm(`Delete all ${reports.length} reports from local history? This cannot be undone.`)) return;
+    reportStore.clearAll();
+    setSelected(null);
+    toastActions.success('All local history cleared.');
+  };
+
+  const handleExport = () => {
+    exportReports();
+    toastActions.info('Downloading all reports from MongoDB…');
+  };
+
   const handleSearch = (val: string) => { setSearch(val); setPage(1); };
   const handleFilter = (val: string) => { setFilter(val); setPage(1); };
 
-  // ── Render ───────────────────────────────────────────────────────────────
+  // ── Render ──────────────────────────────────────────────────────────────
   return (
     <div className="container-wide">
       {/* Header */}
@@ -100,35 +133,66 @@ export default function HistoryPage() {
           <h1>X-Ray History</h1>
           <p>All uploaded X-rays with AI predictions and downloadable reports</p>
         </div>
-        <div className="history-controls">
-          {/* Search */}
-          <div className="search-input-wrap">
-            <span className="search-icon">🔍</span>
-            <input
-              id="history-search"
-              type="text"
-              placeholder="Search filename or condition..."
-              className="search-input"
-              value={search}
-              onChange={(e) => handleSearch(e.target.value)}
-            />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, alignItems: 'flex-end' }}>
+          <div className="history-controls">
+            {/* Search */}
+            <div className="search-input-wrap">
+              <span className="search-icon">🔍</span>
+              <input
+                id="history-search"
+                type="text"
+                placeholder="Search filename or condition..."
+                className="search-input"
+                value={search}
+                onChange={(e) => handleSearch(e.target.value)}
+              />
+            </div>
+
+            {/* Severity filter */}
+            <select
+              id="severity-filter"
+              className="filter-select"
+              value={filterSev}
+              onChange={(e) => handleFilter(e.target.value)}
+            >
+              <option value="all">All Severities</option>
+              <option value="high">High Risk</option>
+              <option value="moderate">Moderate</option>
+              <option value="low">Low Risk</option>
+              <option value="normal">Normal</option>
+            </select>
           </div>
 
-          {/* Severity filter */}
-          <select
-            id="severity-filter"
-            className="filter-select"
-            value={filterSev}
-            onChange={(e) => handleFilter(e.target.value)}
-          >
-            <option value="all">All Severities</option>
-            <option value="high">High Risk</option>
-            <option value="moderate">Moderate</option>
-            <option value="low">Low Risk</option>
-            <option value="normal">Normal</option>
-          </select>
+          {/* Bulk actions */}
+          {reports.length > 0 && (
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                id="export-all-btn"
+                className="btn btn-outline btn-sm"
+                onClick={handleExport}
+                title="Download all reports from MongoDB as JSON"
+              >
+                ⬇️ Export All
+              </button>
+              <button
+                id="clear-all-btn"
+                className="btn btn-danger btn-sm"
+                onClick={handleClearAll}
+                title="Clear all local history"
+              >
+                🗑 Clear All
+              </button>
+            </div>
+          )}
         </div>
       </div>
+
+      {/* MongoDB sync banner */}
+      {syncing && (
+        <div className="sync-banner animate-fade-in">
+          <span className="sync-spinner" /> Syncing history from MongoDB…
+        </div>
+      )}
 
       {/* ── Stats ── */}
       <div className="stats-row animate-fade-up">

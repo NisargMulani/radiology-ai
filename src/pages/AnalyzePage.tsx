@@ -10,11 +10,11 @@ import { uploadXray } from '../api/reportApi';
 const ANALYSIS_STEPS = [
   'Validating image format...',
   'Preprocessing X-ray (resize + CLAHE)...',
-  'Loading AI model from pickle...',
-  'Running inference pass...',
-  'Extracting disease findings...',
-  'Generating AI summary text...',
-  'Calculating confidence scores...',
+  'Loading GIT-large + LoRA adapter...',
+  'Encoding image through CLIP processor...',
+  'Running beam-search generation...',
+  'Extracting disease keywords...',
+  'Building findings & confidence scores...',
   'Saving report to MongoDB...',
   'Finalizing report...',
 ];
@@ -35,6 +35,14 @@ function mockAnalysis(file: File): Report {
   }));
 
   const topFinding = [...findings].sort((a, b) => b.confidence_score - a.confidence_score)[0];
+  const generated =
+    `Findings: The chest X-ray demonstrates patchy consolidation in the right lower lobe ` +
+    `with increased opacity, consistent with community-acquired pneumonia ` +
+    `(confidence ${(topFinding.confidence_score * 100).toFixed(0)}%). ` +
+    `Mild blunting of the right costophrenic angle suggesting early pleural effusion. ` +
+    `Cardiac silhouette is mildly enlarged. No pneumothorax identified. ` +
+    `Impression: Findings most consistent with right lower lobe pneumonia with possible ` +
+    `early pleural effusion. Clinical correlation recommended.`;
 
   return {
     _id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
@@ -43,13 +51,10 @@ function mockAnalysis(file: File): Report {
     upload_date: new Date().toISOString(),
     status: 'completed',
     model_predicted: topFinding.disease_name,
-    ai_summary:
-      `Findings: The chest X-ray demonstrates patchy consolidation in the right lower lobe with increased opacity, ` +
-      `consistent with community-acquired pneumonia (confidence ${(topFinding.confidence_score * 100).toFixed(0)}%). ` +
-      `Mild blunting of the right costophrenic angle suggesting early pleural effusion. ` +
-      `Cardiac silhouette is mildly enlarged. No pneumothorax identified. ` +
-      `\n\nImpression: Findings most consistent with right lower lobe pneumonia with possible early pleural effusion. ` +
-      `Clinical correlation and follow-up imaging recommended after antibiotic therapy.`,
+    disease_prediction: topFinding.disease_name,
+    generated_report: generated,
+    ai_summary: generated,
+    engine_used: 'demo-fallback',
     processing_time_ms: Math.floor(Math.random() * 800) + 900,
     findings,
   };
@@ -62,13 +67,15 @@ function formatBytes(bytes: number) {
 }
 
 export default function AnalyzePage() {
-  const [file, setFile]             = useState<File | null>(null);
-  const [preview, setPreview]       = useState<string | null>(null);
-  const [dragging, setDragging]     = useState(false);
-  const [loading, setLoading]       = useState(false);
-  const [progress, setProgress]     = useState(0);
-  const [stepIdx, setStepIdx]       = useState(-1);
-  const [report, setReport]         = useState<Report | null>(null);
+  const [file, setFile]                   = useState<File | null>(null);
+  const [preview, setPreview]             = useState<string | null>(null);
+  const [dragging, setDragging]           = useState(false);
+  const [loading, setLoading]             = useState(false);
+  const [progress, setProgress]           = useState(0);
+  const [stepIdx, setStepIdx]             = useState(-1);
+  const [report, setReport]               = useState<Report | null>(null);
+  const [clinicalContext, setClinical]    = useState('');
+  const [showContext, setShowContext]     = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   // Step-by-step loading animation
@@ -93,6 +100,7 @@ export default function AnalyzePage() {
     }
     setFile(f);
     setReport(null);
+    setShowContext(false);
     const reader = new FileReader();
     reader.onload = (e) => setPreview(e.target?.result as string);
     reader.readAsDataURL(f);
@@ -120,7 +128,7 @@ export default function AnalyzePage() {
 
       try {
         // Try real backend first
-        result = await uploadXray(file);
+        result = await uploadXray(file, clinicalContext);
       } catch {
         // Backend not available — use mock + artificial delay
         await new Promise((res) => setTimeout(res, ANALYSIS_STEPS.length * 340 + 300));
@@ -144,6 +152,7 @@ export default function AnalyzePage() {
 
   const resetUpload = () => {
     setFile(null); setPreview(null); setReport(null);
+    setClinical(''); setShowContext(false);
     if (inputRef.current) inputRef.current.value = '';
   };
 
@@ -195,10 +204,33 @@ export default function AnalyzePage() {
                 <div className="preview-meta">
                   Size: {formatBytes(file.size)} · Type: {file.type}
                 </div>
-                <div style={{ marginBottom: 16 }}>
+                <div style={{ marginBottom: 12 }}>
                   <span className="badge badge-green">✓ Ready to analyze</span>
                 </div>
-                <div className="preview-actions">
+
+                {/* Clinical context toggle */}
+                <div className="clinical-context-wrap">
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm clinical-toggle"
+                    onClick={() => setShowContext((v) => !v)}
+                  >
+                    {showContext ? '▾' : '▸'} Clinical Context
+                    <span className="badge badge-gray" style={{ marginLeft: 6, fontSize: '0.7rem' }}>optional</span>
+                  </button>
+                  {showContext && (
+                    <textarea
+                      id="clinical-context-input"
+                      className="clinical-context-textarea"
+                      placeholder="e.g. 65-year-old male, smoker, presenting with cough and shortness of breath for 3 days…"
+                      value={clinicalContext}
+                      onChange={(e) => setClinical(e.target.value)}
+                      rows={3}
+                    />
+                  )}
+                </div>
+
+                <div className="preview-actions" style={{ marginTop: 16 }}>
                   <button id="analyze-btn" className="btn btn-primary btn-lg" onClick={runAnalysis}>
                     🔬 Analyze X-Ray
                   </button>
@@ -292,21 +324,64 @@ export default function AnalyzePage() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
               {/* Primary prediction */}
               <div className="report-panel">
-                <div className="report-panel-title">Primary Prediction</div>
+                <div className="report-panel-title">
+                  Primary Prediction
+                  {report.engine_used && (
+                    <span
+                      className={`badge ${report.engine_used === 'GIT-large + LoRA' ? 'badge-green' : 'badge-yellow'}`}
+                      style={{ marginLeft: 10, fontSize: '0.7rem' }}
+                    >
+                      {report.engine_used === 'GIT-large + LoRA' ? '🤖 GIT-large + LoRA' : '⚠️ Demo Mode'}
+                    </span>
+                  )}
+                </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                   <span style={{ fontSize: '2rem' }}>🔬</span>
                   <div>
                     <div style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--gray-900)' }}>
                       {report.model_predicted}
                     </div>
+                    {report.disease_prediction && report.disease_prediction !== report.model_predicted && (
+                      <div style={{ fontSize: '0.8rem', color: 'var(--gray-500)', marginTop: 2 }}>
+                        Also: {report.disease_prediction}
+                      </div>
+                    )}
                     <span className="badge badge-green">✅ AI Predicted</span>
                   </div>
                 </div>
               </div>
 
-              {/* AI Summary */}
+              {/* Raw generated report from GIT model */}
+              {report.generated_report && (
+                <div className="report-panel">
+                  <div className="report-panel-title">🧠 Model Generated Report</div>
+                  <div className="ai-summary-box" style={{
+                    fontFamily: 'monospace',
+                    fontSize: '0.85rem',
+                    lineHeight: 1.7,
+                    whiteSpace: 'pre-wrap',
+                    background: 'var(--gray-50)',
+                    borderLeft: '3px solid var(--green-400)',
+                    paddingLeft: 16,
+                  }}>
+                    {report.generated_report}
+                  </div>
+                </div>
+              )}
+
+              {/* Clinical context (if provided) */}
+              {report.clinical_context && (
+                <div className="report-panel">
+                  <div className="report-panel-title">🩺 Clinical Context Provided</div>
+                  <div className="ai-summary-box" style={{ fontStyle: 'italic', color: 'var(--gray-600)' }}>
+                    {report.clinical_context}
+                  </div>
+                </div>
+              )}
+
+              {/* AI Summary (enriched) */}
               <div className="report-panel">
-                <div className="report-panel-title">AI Summary</div>
+                <div className="report-panel-title">📋 AI Summary</div>
                 <div className="ai-summary-box">{report.ai_summary}</div>
               </div>
 

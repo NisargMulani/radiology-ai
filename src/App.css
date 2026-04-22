@@ -975,3 +975,175 @@
   .reports-table td:first-child { padding-top: 12px; }
   .reports-table td:last-child  { padding-bottom: 12px; }
 }
+
+/* ========== ENGINE STATUS (Navbar) ========== */
+.engine-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: var(--radius-full);
+  background: var(--gray-50);
+  border: 1px solid var(--gray-200);
+  cursor: default;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.engine-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+.engine-dot.online {
+  background: var(--green-500);
+  box-shadow: 0 0 0 2px var(--green-100);
+  animation: pulse 2s ease-in-out infinite;
+}
+
+.engine-dot.offline {
+  background: #ef4444;
+  box-shadow: 0 0 0 2px #fee2e2;
+}
+
+.engine-dot.loading {
+  background: #f59e0b;
+  box-shadow: 0 0 0 2px #fef3c7;
+  animation: pulse 1s ease-in-out infinite;
+}
+
+.engine-status-text {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--gray-600);
+  white-space: nowrap;
+}
+
+/* ========== CLINICAL CONTEXT (Analyze Page) ========== */
+.clinical-context-wrap {
+  margin-bottom: 4px;
+}
+
+.clinical-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.82rem;
+  color: var(--gray-500);
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  transition: all var(--transition);
+  background: none;
+  border: 1px solid var(--gray-200);
+  cursor: pointer;
+  font-family: var(--font);
+}
+
+.clinical-toggle:hover {
+  background: var(--gray-50);
+  color: var(--gray-700);
+  border-color: var(--gray-300);
+}
+
+.clinical-context-textarea {
+  width: 100%;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--gray-300);
+  border-radius: var(--radius-md);
+  font-size: 0.85rem;
+  font-family: var(--font);
+  color: var(--gray-700);
+  resize: vertical;
+  outline: none;
+  background: var(--white);
+  line-height: 1.6;
+  transition: border-color var(--transition);
+  box-sizing: border-box;
+}
+
+.clinical-context-textarea:focus {
+  border-color: var(--green-500);
+  box-shadow: 0 0 0 3px var(--green-100);
+}
+
+.clinical-context-textarea::placeholder {
+  color: var(--gray-400);
+  font-style: italic;
+}
+
+/* ========== MONGODB SYNC BANNER (History Page) ========== */
+.sync-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: var(--radius);
+  padding: 10px 16px;
+  font-size: 0.84rem;
+  color: #1d4ed8;
+  margin-bottom: 20px;
+  font-weight: 500;
+}
+
+.sync-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid #bfdbfe;
+  border-top-color: #2563eb;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+/* ========== BUTTON VARIANTS ========== */
+/* Small size */
+.btn-sm {
+  padding: 6px 12px;
+  font-size: 0.8rem;
+}
+
+/* Danger */
+.btn-danger {
+  background: #ef4444;
+  color: white;
+  border: none;
+}
+
+.btn-danger:hover {
+  background: #dc2626;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(239, 68, 68, 0.3);
+}
+
+.btn-danger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+/* Outline variant (already may exist, ensure it's defined) */
+.btn-outline {
+  background: var(--white);
+  border: 1px solid var(--gray-300);
+  color: var(--gray-700);
+}
+
+.btn-outline:hover {
+  background: var(--gray-50);
+  border-color: var(--gray-400);
+  transform: translateY(-1px);
+}
+
+/* ========== BADGE VARIANT — GRAY ========== */
+.badge-gray {
+  background: var(--gray-100);
+  color: var(--gray-600);
+  border: 1px solid var(--gray-200);
+}
